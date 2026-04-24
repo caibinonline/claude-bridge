@@ -3,20 +3,15 @@ package session
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
-
-	"github.com/coderabbit214/claude-bridge/internal/app"
 )
 
 type pendingInteraction struct {
@@ -447,15 +442,15 @@ func (m *Manager) createSession(sid, workDir string) (*Session, error) {
 func (m *Manager) start(sid, workDir string) (*Session, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 
-	pipePath := fmt.Sprintf("/tmp/claude-hook-%s.pipe", sid)
-	inputPipePath := fmt.Sprintf("/tmp/claude-input-%s.pipe", sid)
+	pipePath := filepath.Join(os.TempDir(), fmt.Sprintf("claude-hook-%s.pipe", sid))
+	inputPipePath := filepath.Join(os.TempDir(), fmt.Sprintf("claude-input-%s.pipe", sid))
 	os.Remove(pipePath)
 	os.Remove(inputPipePath)
-	if err := syscall.Mkfifo(pipePath, 0600); err != nil {
+	if err := mkfifo(pipePath, 0600); err != nil {
 		cancel()
 		return nil, fmt.Errorf("mkfifo: %w", err)
 	}
-	if err := syscall.Mkfifo(inputPipePath, 0600); err != nil {
+	if err := mkfifo(inputPipePath, 0600); err != nil {
 		cancel()
 		_ = os.Remove(pipePath)
 		return nil, fmt.Errorf("mkfifo input: %w", err)
@@ -486,72 +481,11 @@ func (m *Manager) start(sid, workDir string) (*Session, error) {
 }
 
 func launchClaudeInTerminal(workDir, sid, outputPipePath, inputPipePath string) error {
-	launchDir := "/tmp/claude-bridge-launch"
-	if err := os.MkdirAll(launchDir, 0700); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(registryDir, 0700); err != nil {
-		return err
-	}
-
-	muxPath, err := app.AssetPath("scripts", "claude_bridge_mux.py")
-	if err != nil {
-		return err
-	}
-	manifestPath := filepath.Join(registryDir, sid+".json")
-	scriptPath := filepath.Join(launchDir, sid+".command")
-	scriptBody := fmt.Sprintf(`#!/bin/zsh
-set -euo pipefail
-cleanup() {
-  rm -f %s %s %s
-}
-trap cleanup EXIT INT TERM
-cd %s
-export CLAUDE_SESSION_ID=%s
-export CLAUDE_HOOK_PIPE=%s
-cat > %s <<EOF
-{"id":"%s","pid":$$,"work_dir":%s,"input_pipe":%s,"output_pipe":%s}
-EOF
-printf '%%s\n' %s
-python3 %s %s -- claude
-`, shellQuote(inputPipePath), shellQuote(outputPipePath), shellQuote(manifestPath),
-		shellQuote(workDir),
-		shellQuote(sid),
-		shellQuote(outputPipePath),
-		shellQuote(manifestPath),
-		sid,
-		strconv.Quote(workDir),
-		strconv.Quote(inputPipePath),
-		strconv.Quote(outputPipePath),
-		shellQuote("[claude-bridge] session #"+sid+" ready"),
-		shellQuote(muxPath),
-		shellQuote(inputPipePath),
-	)
-	if err := os.WriteFile(scriptPath, []byte(scriptBody), 0700); err != nil {
-		return err
-	}
-
-	cmd := exec.Command("open", "-a", "Terminal", scriptPath)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	return launchClaudeInTerminalOS(workDir, sid, outputPipePath, inputPipePath)
 }
 
 func openPipeWriter(path string, timeout time.Duration) (io.WriteCloser, error) {
-	deadline := time.Now().Add(timeout)
-	for {
-		f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0600)
-		if err == nil {
-			return f, nil
-		}
-		if !errors.Is(err, syscall.ENXIO) && !errors.Is(err, syscall.ENOENT) {
-			return nil, err
-		}
-		if time.Now().After(deadline) {
-			return nil, err
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+	return openPipeWriterOS(path, timeout)
 }
 
 func shellQuote(s string) string {

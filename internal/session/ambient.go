@@ -7,17 +7,17 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
-const ambientDir = "/tmp/claude-bridge-hooks"
-const registryDir = "/tmp/claude-bridge-sessions"
-const controlPipePath = "/tmp/claude-bridge-control.pipe"
+var (
+	ambientDir      = filepath.Join(os.TempDir(), "claude-bridge-hooks")
+	registryDir     = filepath.Join(os.TempDir(), "claude-bridge-sessions")
+	controlPipePath = filepath.Join(os.TempDir(), "claude-bridge-control.pipe")
+)
 
 type registeredSessionManifest struct {
 	ID         string `json:"id"`
@@ -127,7 +127,7 @@ func (m *Manager) startupScan(ctx context.Context) {
 func (m *Manager) readControlPipe(ctx context.Context) {
 	// Remove any pipe left from a previous run, then recreate.
 	os.Remove(controlPipePath)
-	if err := syscall.Mkfifo(controlPipePath, 0600); err != nil {
+	if err := mkfifo(controlPipePath, 0600); err != nil {
 		slog.Error("control pipe mkfifo failed", "err", err)
 		return
 	}
@@ -135,7 +135,7 @@ func (m *Manager) readControlPipe(ctx context.Context) {
 
 	// O_RDWR keeps the write end open inside this process, so Scan() never
 	// returns io.EOF when an external hook writer closes its end.
-	f, err := os.OpenFile(controlPipePath, os.O_RDWR, os.ModeNamedPipe)
+	f, err := os.OpenFile(controlPipePath, os.O_RDWR, 0)
 	if err != nil {
 		slog.Error("control pipe open failed", "err", err)
 		return
@@ -344,11 +344,11 @@ func sessionOutputPipe(sid string) string {
 	manifestPath := filepath.Join(registryDir, sid+".json")
 	b, err := os.ReadFile(manifestPath)
 	if err != nil {
-		return fmt.Sprintf("/tmp/claude-hook-%s.pipe", sid)
+		return filepath.Join(os.TempDir(), fmt.Sprintf("claude-hook-%s.pipe", sid))
 	}
 	var manifest registeredSessionManifest
 	if err := json.Unmarshal(b, &manifest); err != nil || manifest.OutputPipe == "" {
-		return fmt.Sprintf("/tmp/claude-hook-%s.pipe", sid)
+		return filepath.Join(os.TempDir(), fmt.Sprintf("claude-hook-%s.pipe", sid))
 	}
 	return manifest.OutputPipe
 }
@@ -385,31 +385,15 @@ func (m *Manager) cleanupStaleManifests() {
 // unblockPipe briefly opens the write end of a named pipe so any goroutine
 // blocked in os.Open (read side) will unblock and see ctx.Done().
 func unblockPipe(pipePath string) {
-	f, err := os.OpenFile(pipePath, os.O_WRONLY|syscall.O_NONBLOCK, 0)
-	if err == nil {
-		f.Close()
-	}
+	unblockPipeOS(pipePath)
 }
 
 // isPidAlive reports whether the process is still running.
 func isPidAlive(pid int) bool {
-	err := syscall.Kill(pid, 0)
-	return err == nil || err == syscall.EPERM
+	return isPidAliveOS(pid)
 }
 
-// getProcCWD returns the working directory of the given process on macOS.
+// getProcCWD returns the working directory of the given process.
 func getProcCWD(pid int) string {
-	if pid <= 0 {
-		return ""
-	}
-	out, err := exec.Command("lsof", "-p", strconv.Itoa(pid), "-a", "-d", "cwd", "-Fn").Output()
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		if strings.HasPrefix(line, "n") {
-			return strings.TrimPrefix(line, "n")
-		}
-	}
-	return ""
+	return getProcCWDOS(pid)
 }

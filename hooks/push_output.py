@@ -26,15 +26,16 @@ import time
 import argparse
 from typing import Any, Iterable
 from pathlib import Path
-
+import tempfile
+TEMP_DIR = Path(tempfile.gettempdir())
 PIPE      = os.environ.get("CLAUDE_HOOK_PIPE", "")
 SID       = os.environ.get("CLAUDE_SESSION_ID", "")
 MAX_LEN   = 3500  # stay under WeChat's 4000-char limit per chunk
-STATE_DIR = Path("/tmp/claude-bridge-state")
-ELICIT_DIR = Path("/tmp/claude-bridge-elicit")
-PERM_DIR   = Path("/tmp/claude-bridge-perm")
-INTERACT_DIR = Path("/tmp/claude-bridge-interact")
-CONTROL_PIPE = Path("/tmp/claude-bridge-control.pipe")
+STATE_DIR = TEMP_DIR / "claude-bridge-state"
+ELICIT_DIR = TEMP_DIR / "claude-bridge-elicit"
+PERM_DIR   = TEMP_DIR / "claude-bridge-perm"
+INTERACT_DIR = TEMP_DIR / "claude-bridge-interact"
+CONTROL_PIPE = TEMP_DIR / "claude-bridge-control.pipe"
 REPLACED_INTERACTION_TOKEN = "__claude_bridge_replaced__"
 INPUT_DAEMON_VERSION = 2
 
@@ -44,7 +45,7 @@ INPUT_DAEMON_VERSION = 2
 if not PIPE:
     _ppid = os.getppid()
     SID  = f"local-{_ppid}"
-    PIPE = f"/tmp/claude-bridge-hooks/{_ppid}.pipe"
+    PIPE = str(TEMP_DIR / "claude-bridge-hooks" / f"{_ppid}.pipe")
 elif not SID:
     SID = "?"
 
@@ -62,39 +63,40 @@ def _ambient_session_setup() -> None:
     ppid = os.getppid()
     sid  = SID  # already derived at module level
 
-    os.makedirs("/tmp/claude-bridge-hooks", exist_ok=True)
-    os.makedirs("/tmp/claude-bridge-sessions", exist_ok=True)
+    os.makedirs(TEMP_DIR / "claude-bridge-hooks", exist_ok=True)
+    os.makedirs(TEMP_DIR / "claude-bridge-sessions", exist_ok=True)
 
     # Output pipe
-    if not os.path.exists(PIPE):
+    if not os.path.exists(PIPE) and hasattr(os, "mkfifo"):
         try:
             os.mkfifo(PIPE, 0o600)
         except FileExistsError:
             pass
 
     # Input pipe
-    input_pipe = f"/tmp/claude-input-{sid}.pipe"
-    if not os.path.exists(input_pipe):
+    input_pipe = str(TEMP_DIR / f"claude-input-{sid}.pipe")
+    if not os.path.exists(input_pipe) and hasattr(os, "mkfifo"):
         try:
             os.mkfifo(input_pipe, 0o600)
         except FileExistsError:
             pass
 
     # Manifest (bridge polls this directory to discover new sessions)
-    manifest_path = f"/tmp/claude-bridge-sessions/{sid}.json"
+    manifest_path = str(TEMP_DIR / "claude-bridge-sessions" / f"{sid}.json")
     if not os.path.exists(manifest_path):
         cwd = os.getcwd()
-        try:
-            out = _sp.check_output(
-                ["lsof", "-p", str(ppid), "-a", "-d", "cwd", "-Fn"],
-                stderr=_sp.DEVNULL,
-            )
-            for line in out.decode().split("\n"):
-                if line.startswith("n"):
-                    cwd = line[1:]
-                    break
-        except Exception:
-            pass
+        if sys.platform != "win32":
+            try:
+                out = _sp.check_output(
+                    ["lsof", "-p", str(ppid), "-a", "-d", "cwd", "-Fn"],
+                    stderr=_sp.DEVNULL,
+                )
+                for line in out.decode().split("\n"):
+                    if line.startswith("n"):
+                        cwd = line[1:]
+                        break
+            except Exception:
+                pass
         try:
             with open(manifest_path, "w") as f:
                 _json.dump(
@@ -115,8 +117,8 @@ def _ambient_session_setup() -> None:
     })
 
     # Start input daemon (once per Claude process).
-    # The daemon reads from input_pipe and injects keystrokes via TIOCSTI.
-    daemon_pid_file = f"/tmp/claude-bridge-daemon-{ppid}.pid"
+    # The daemon reads from input_pipe and injects keystrokes.
+    daemon_pid_file = str(TEMP_DIR / f"claude-bridge-daemon-{ppid}.pid")
     need_daemon = True
     if os.path.exists(daemon_pid_file):
         try:
@@ -168,8 +170,8 @@ def _ambient_session_teardown() -> None:
     sid  = SID
     _write_control_command({"action": "unregister", "id": sid})
     for path in (
-        f"/tmp/claude-bridge-sessions/{sid}.json",  # manifest → signals bridge
-        f"/tmp/claude-bridge-daemon-{ppid}.pid",    # daemon PID file
+        str(TEMP_DIR / "claude-bridge-sessions" / f"{sid}.json"),  # manifest → signals bridge
+        str(TEMP_DIR / f"claude-bridge-daemon-{ppid}.pid"),    # daemon PID file
     ):
         try:
             os.unlink(path)
@@ -181,6 +183,13 @@ def _write_control_command(payload: dict[str, Any]) -> None:
     if not CONTROL_PIPE.exists():
         return
     try:
+        # On Windows, we'll just append to the file.
+        if sys.platform == "win32":
+            with open(str(CONTROL_PIPE), "a", encoding="utf-8") as f:
+                f.write(json.dumps(payload, ensure_ascii=False))
+                f.write("\n")
+            return
+
         fd = os.open(str(CONTROL_PIPE), os.O_WRONLY | os.O_NONBLOCK)
     except OSError:
         return
@@ -203,6 +212,11 @@ def run_input_daemon(input_pipe: str, manifest_path: str, output_pipe: str) -> N
     succeed even when the bridge starts after this daemon — avoiding the deadlock
     where both sides wait for the other to open first.
     """
+    if sys.platform == "win32":
+        # Input injection not supported via TIOCSTI on Windows.
+        # We could use a fallback here if needed.
+        return
+
     import fcntl
     import select as _sel
     import termios
@@ -288,6 +302,20 @@ def run_input_daemon(input_pipe: str, manifest_path: str, output_pipe: str) -> N
 def write_to_pipe(text: str, sender: str = "System") -> None:
     if not PIPE or not os.path.exists(PIPE):
         return
+    
+    # On Windows, just append to the file.
+    if sys.platform == "win32":
+        try:
+            with open(PIPE, "a", encoding="utf-8") as f:
+                f.write(f"SENDER:{sender}\n")
+                f.write(text)
+                if not text.endswith("\n"):
+                    f.write("\n")
+                f.write("---END---\n")
+        except Exception as e:
+            print(f"[hook] write error: {e}", file=sys.stderr)
+        return
+
     # Use O_NONBLOCK so we never hang when the bridge isn't reading yet.
     # Retry for up to ~3 s to give the ambient watcher time to pick up new pipes.
     fd = None
@@ -514,6 +542,8 @@ def candidate_transcript_paths(event: dict[str, Any]) -> list[Path]:
 def _make_reply_pipe() -> Path | None:
     INTERACT_DIR.mkdir(parents=True, exist_ok=True)
     path = INTERACT_DIR / f"{SID}-{os.getpid()}-{time.time_ns()}.pipe"
+    if sys.platform == "win32":
+        return path # On Windows, just use as a regular file.
     try:
         os.mkfifo(path, 0o600)
         return path
@@ -528,6 +558,17 @@ def _poll_response(reply_pipe: Path) -> str | None:
     import select as _sel
 
     try:
+        if sys.platform == "win32":
+             # Simple polling for regular files on Windows
+             while True:
+                 if reply_pipe.exists():
+                     with open(str(reply_pipe), "r", encoding="utf-8") as f:
+                         line = f.read().strip()
+                         if line:
+                             reply_pipe.unlink()
+                             return line
+                 time.sleep(0.5)
+        
         fd = os.open(str(reply_pipe), os.O_RDWR | os.O_NONBLOCK)
     except OSError:
         return None

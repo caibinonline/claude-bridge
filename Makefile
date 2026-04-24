@@ -8,8 +8,10 @@ all: cli
 GOFLAGS := CGO_ENABLED=1
 
 cli:
-	@mkdir -p $(BINARY_DIR)
-	$(GOFLAGS) go build -ldflags="-linkmode external" -o $(BINARY_DIR)/$(BINARY_NAME) ./cmd
+	@go build -o $(BINARY_DIR)/$(BINARY_NAME)$(if $(findstring windows,$(OS)),.exe) ./cmd
+
+cli-windows:
+	GOOS=windows GOARCH=amd64 go build -o $(BINARY_DIR)/$(BINARY_NAME).exe ./cmd
 
 # Install the hook script into both legacy ~/.claude/ and current ~/.Codex/
 install-hooks:

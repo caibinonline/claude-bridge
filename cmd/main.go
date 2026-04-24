@@ -293,7 +293,7 @@ func runStart(args []string) error {
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.Stdin = nil
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.SysProcAttr = sysProcAttr()
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -452,7 +452,7 @@ func runStop(args []string) error {
 		fmt.Println("bridge is not running")
 		return nil
 	}
-	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
+	if err := killProcess(pid); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return err
 	}
 	_ = os.Remove(pidPath)
@@ -473,19 +473,19 @@ func runClear(args []string) error {
 	// Stop the bridge first if it is running.
 	pidPath := bridgePIDPath(stateDir)
 	if pid, ok := readLivePID(pidPath); ok {
-		_ = syscall.Kill(pid, syscall.SIGTERM)
+		_ = killProcess(pid)
 		fmt.Printf("bridge stopped, pid=%d\n", pid)
 	}
 
 	removed := 0
 
-	// /tmp directories created by the bridge.
+	// Temporary directories created by the bridge.
 	tmpDirs := []string{
-		"/tmp/claude-bridge-elicit",
-		"/tmp/claude-bridge-perm",
-		"/tmp/claude-bridge-launch",
-		"/tmp/claude-bridge-hooks",
-		"/tmp/claude-bridge-sessions",
+		filepath.Join(os.TempDir(), "claude-bridge-elicit"),
+		filepath.Join(os.TempDir(), "claude-bridge-perm"),
+		filepath.Join(os.TempDir(), "claude-bridge-launch"),
+		filepath.Join(os.TempDir(), "claude-bridge-hooks"),
+		filepath.Join(os.TempDir(), "claude-bridge-sessions"),
 	}
 	for _, dir := range tmpDirs {
 		if err := os.RemoveAll(dir); err == nil {
@@ -495,9 +495,9 @@ func runClear(args []string) error {
 	}
 
 	// Control pipe and dynamic session pipes.
-	pipePaths, _ := filepath.Glob("/tmp/claude-bridge-control.pipe")
-	hookPipes, _ := filepath.Glob("/tmp/claude-hook-*.pipe")
-	inputPipes, _ := filepath.Glob("/tmp/claude-input-*.pipe")
+	pipePaths, _ := filepath.Glob(filepath.Join(os.TempDir(), "claude-bridge-control.pipe"))
+	hookPipes, _ := filepath.Glob(filepath.Join(os.TempDir(), "claude-hook-*.pipe"))
+	inputPipes, _ := filepath.Glob(filepath.Join(os.TempDir(), "claude-input-*.pipe"))
 	for _, p := range append(append(pipePaths, hookPipes...), inputPipes...) {
 		if err := os.Remove(p); err == nil {
 			fmt.Println("removed:", p)
@@ -616,7 +616,7 @@ func readLivePID(path string) (int, bool) {
 	if err != nil || pid <= 0 {
 		return 0, false
 	}
-	if err := syscall.Kill(pid, 0); err != nil {
+	if !isProcessAlive(pid) {
 		return 0, false
 	}
 	return pid, true
