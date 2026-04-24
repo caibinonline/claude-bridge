@@ -1,13 +1,18 @@
 # claude-bridge
 
-用个人微信远程控制一台 Mac 上的多个 Claude Code 会话。
+用个人微信远程控制一台 Mac 或 Windows 上的多个 Claude Code 会话。
 
 ## 安装
 
+### macOS
 ```bash
 brew tap coderabbit214/claude-bridge https://github.com/coderabbit214/claude-bridge
 brew install claude-bridge
 ```
+
+### Windows
+1. 从 [Releases](https://github.com/coderabbit214/claude-bridge/releases) 下载最新的 `claude-bridge.exe`。
+2. 在 PowerShell 中运行 `scripts/install.ps1` 安装 hook。
 
 ## 初始化
 

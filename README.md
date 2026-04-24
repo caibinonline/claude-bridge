@@ -1,13 +1,18 @@
 # claude-bridge
 
-Remotely control multiple Claude Code sessions on a Mac via personal WeChat.
+Remotely control multiple Claude Code sessions on a Mac or Windows via personal WeChat.
 
 ## Installation
 
+### macOS
 ```bash
 brew tap coderabbit214/claude-bridge https://github.com/coderabbit214/claude-bridge
 brew install claude-bridge
 ```
+
+### Windows
+1. Download the latest `claude-bridge.exe` from [Releases](https://github.com/coderabbit214/claude-bridge/releases).
+2. Run `scripts/install.ps1` in PowerShell to install hooks.
 
 ## Setup
 
@@ -95,5 +100,6 @@ Notes:
 - [X] Simplify session selection; names were too long
 - [X] Improve output
     - [X] Distinguish user and assistant output
-- [ ] Support more platforms
+- [X] Support more platforms
     - [X] WeChat
+    - [X] Windows
